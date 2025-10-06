@@ -12,7 +12,8 @@ import {
   getAppointmentStats,
   getAllAppointments,
   getPatientHistoryWithDoctor,
-  getPatientAppointmentsWithFilter
+  getPatientAppointmentsWithFilter,
+  getDoctorAssignedPatients
 } from '../controllers/Appointment.controller.js';
 
 const router = express.Router();
@@ -42,6 +43,8 @@ router.put('/:appointmentId/cancel', authenticate, cancelAppointment);
 // New routes for patient history and appointments
 router.get('/doctor/:doctorId/patient/:patientId/history', authenticate, getPatientHistoryWithDoctor);
 router.get('/patient/:patientId/appointments', authenticate, getPatientAppointmentsWithFilter);
+// Assigned patients for a doctor
+router.get('/doctor/:doctorId/patients', authenticate, getDoctorAssignedPatients);
 
 // Admin routes
 router.get('/admin/all', authenticate, getAllAppointments);

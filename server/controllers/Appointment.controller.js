@@ -137,6 +137,79 @@ export const bookAppointment = async (req, res) => {
   }
 };
 
+// Get distinct patients assigned to a specific doctor (based on appointments)
+export const getDoctorAssignedPatients = async (req, res) => {
+  try {
+    const { doctorId } = req.params;
+
+    // Validate doctorId format
+    if (!mongoose.Types.ObjectId.isValid(doctorId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid doctor ID format'
+      });
+    }
+
+    // Verify that the requesting user is the doctor or admin
+    if (req.user._id !== doctorId && req.user.role !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. You can only view your own patients.'
+      });
+    }
+
+    const doctorObjectId = new mongoose.Types.ObjectId(doctorId);
+
+    // Aggregate unique patients this doctor has appointments with
+    const results = await Appointment.aggregate([
+      { $match: { doctorId: doctorObjectId } },
+      { $sort: { appointmentDate: -1 } },
+      {
+        $group: {
+          _id: {
+            patientId: '$patientId',
+            patientEmail: '$patientEmail'
+          },
+          latestAppointment: { $first: '$$ROOT' },
+          totalAppointments: { $sum: 1 }
+        }
+      },
+      {
+        $project: {
+          _id: 0,
+          patient: {
+            _id: {
+              // Prefer patientId if exists, otherwise null
+              $ifNull: ['$_id.patientId', null]
+            },
+            email: '$_id.patientEmail',
+            name: '$latestAppointment.patientName',
+            phone: '$latestAppointment.patientPhone',
+            gender: '$latestAppointment.patientGender',
+            age: '$latestAppointment.patientAge'
+          },
+          lastVisit: '$latestAppointment.appointmentDate',
+          totalAppointments: 1
+        }
+      },
+      { $sort: { lastVisit: -1 } }
+    ]);
+
+    res.status(200).json({
+      success: true,
+      patients: results,
+      count: results.length
+    });
+
+  } catch (error) {
+    console.error('Get doctor assigned patients error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch assigned patients'
+    });
+  }
+};
+
 // Get appointments for a specific doctor
 export const getDoctorAppointments = async (req, res) => {
   try {
@@ -230,7 +303,7 @@ export const getPatientAppointments = async (req, res) => {
 export const updateAppointmentStatus = async (req, res) => {
   try {
     const { appointmentId } = req.params;
-    const { status, notes, prescription, diagnosis } = req.body;
+    const { status, notes, prescription, diagnosis, medicines } = req.body;
 
     if (!status) {
       return res.status(400).json({
@@ -260,6 +333,7 @@ export const updateAppointmentStatus = async (req, res) => {
     if (notes) appointment.notes = notes;
     if (prescription) appointment.prescription = prescription;
     if (diagnosis) appointment.diagnosis = diagnosis;
+    if (medicines) appointment.medicines = medicines;
 
     await appointment.save();
 
@@ -585,11 +659,11 @@ export const getPatientHistoryWithDoctor = async (req, res) => {
   try {
     const { doctorId, patientId } = req.params;
 
-    // Validate IDs format
-    if (!mongoose.Types.ObjectId.isValid(doctorId) || !mongoose.Types.ObjectId.isValid(patientId)) {
+    // Validate doctorId format
+    if (!mongoose.Types.ObjectId.isValid(doctorId)) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid doctor ID or patient ID format'
+        message: 'Invalid doctor ID format'
       });
     }
 
@@ -601,30 +675,43 @@ export const getPatientHistoryWithDoctor = async (req, res) => {
       });
     }
 
-    // Get patient email from User model for backward compatibility
-    const User = mongoose.model('User');
-    const patient = await User.findById(patientId).select('email');
-    
-    // Find appointments between this doctor and patient
-    const appointments = await Appointment.find({
-      doctorId: new mongoose.Types.ObjectId(doctorId),
-      $or: [
-        { patientId: new mongoose.Types.ObjectId(patientId) },
-        { patientEmail: patient?.email } // Match by email for backward compatibility
-      ]
-    })
-      .populate('patientId', 'name email')
-      .sort({ appointmentDate: -1, appointmentTime: -1 })
-      .select('-__v');
+    let filteredAppointments = [];
 
-    // Filter appointments to ensure they belong to the correct patient
-    const filteredAppointments = appointments.filter(appointment => {
-      if (appointment.patientId) {
-        return appointment.patientId._id.toString() === patientId;
-      }
-      // For backward compatibility, match by email
-      return appointment.patientEmail === patient?.email;
-    });
+    if (mongoose.Types.ObjectId.isValid(patientId)) {
+      // Path param is a valid ObjectId: try both patientId and patient's email
+      const User = mongoose.model('User');
+      const patient = await User.findById(patientId).select('email');
+
+      const appointments = await Appointment.find({
+        doctorId: new mongoose.Types.ObjectId(doctorId),
+        $or: [
+          { patientId: new mongoose.Types.ObjectId(patientId) },
+          { patientEmail: patient?.email }
+        ]
+      })
+        .populate('patientId', 'name email')
+        .sort({ appointmentDate: -1, appointmentTime: -1 })
+        .select('-__v');
+
+      // Ensure correct patient
+      filteredAppointments = appointments.filter(appointment => {
+        if (appointment.patientId) {
+          return appointment.patientId._id.toString() === patientId;
+        }
+        return appointment.patientEmail === patient?.email;
+      });
+    } else {
+      // Treat patientId as email string for backward compatibility
+      const email = patientId;
+      const appointments = await Appointment.find({
+        doctorId: new mongoose.Types.ObjectId(doctorId),
+        patientEmail: email
+      })
+        .populate('patientId', 'name email')
+        .sort({ appointmentDate: -1, appointmentTime: -1 })
+        .select('-__v');
+      filteredAppointments = appointments;
+    }
 
     res.status(200).json({
       success: true,

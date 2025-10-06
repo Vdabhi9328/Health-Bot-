@@ -11,6 +11,10 @@ import appointmentRoutes from './routes/appointmentRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
 import prescriptionRoutes from './routes/prescriptionRoutes.js';
 import path from 'path';
+import medicinesRoutes from './routes/medicinesRoutes.js';
+import http from 'http';
+import { Server as SocketIOServer } from 'socket.io';
+import ChatMessage from './models/chatMessage.js';
 
 dotenv.config();
 
@@ -67,6 +71,7 @@ app.use('/api', symptomsRoutes);
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api', chatRoutes);
 app.use('/api', prescriptionRoutes);
+app.use('/api', medicinesRoutes);
 
 app.get('/api/health', (req, res) => {
   res.json({ 
@@ -93,7 +98,52 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(process.cwd(), 'client', 'dist', 'index.html'));
 });
 
-const server = app.listen(PORT, () => {
+// Create HTTP server and Socket.IO
+const server = http.createServer(app);
+
+const io = new SocketIOServer(server, {
+  cors: {
+    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    methods: ['GET', 'POST'],
+    credentials: true,
+  },
+});
+
+io.on('connection', (socket) => {
+  console.log('Socket connected:', socket.id);
+
+  socket.on('joinRoom', (roomId) => {
+    socket.join(roomId);
+    console.log(`Socket ${socket.id} joined room ${roomId}`);
+  });
+
+  socket.on('sendMessage', async (payload) => {
+    try {
+      const { roomId, senderId, receiverId, message = '', fileUrl = '' } = payload || {};
+      if (!roomId || !senderId || !receiverId || (!message && !fileUrl)) return;
+
+      const chatMessage = await ChatMessage.create({ senderId, receiverId, message, fileUrl });
+      const data = {
+        _id: chatMessage._id,
+        senderId,
+        receiverId,
+        message,
+        fileUrl,
+        createdAt: chatMessage.createdAt,
+      };
+
+      io.to(roomId).emit('receiveMessage', data);
+    } catch (err) {
+      console.error('sendMessage error:', err);
+    }
+  });
+
+  socket.on('disconnect', () => {
+    console.log('Socket disconnected:', socket.id);
+  });
+});
+
+server.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
 
